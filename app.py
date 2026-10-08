@@ -11,13 +11,26 @@ import backdrop
 import server as lifecycle
 from server import Server, ServerError
 
-from PyQt6 import QtWidgets, QtWebEngineWidgets, QtWebEngineCore, QtCore
-from PyQt6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QSplashScreen, QLabel, QSizePolicy,
-                             QStyle, QSystemTrayIcon, QMenu)
-from PyQt6.QtWebEngineWidgets import QWebEngineView
-from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings, QWebEngineProfile, QWebEngineScript
-from PyQt6.QtCore import Qt, QUrl, QTimer, QSize
-from PyQt6.QtGui import QDesktopServices, QPixmap, QIcon, QGuiApplication
+# PySide6 where it is installed, which is what the Windows build bundles: re/app is moving off PyQt6
+# because its GPL does not sit with a closed application that ships Qt itself. PyQt6 stays the
+# fallback only until the Linux package, which takes Qt from the distribution, has moved as well.
+# Nothing below differs between the two, which is what lets one import stand in for the other.
+try:
+    from PySide6 import QtWidgets, QtWebEngineWidgets, QtWebEngineCore, QtCore
+    from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QSplashScreen, QLabel, QSizePolicy,
+                                   QStyle, QSystemTrayIcon, QMenu)
+    from PySide6.QtWebEngineWidgets import QWebEngineView
+    from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings, QWebEngineProfile, QWebEngineScript
+    from PySide6.QtCore import Qt, QUrl, QTimer, QSize
+    from PySide6.QtGui import QDesktopServices, QPixmap, QIcon, QGuiApplication
+except ImportError:
+    from PyQt6 import QtWidgets, QtWebEngineWidgets, QtWebEngineCore, QtCore
+    from PyQt6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QSplashScreen, QLabel, QSizePolicy,
+                                 QStyle, QSystemTrayIcon, QMenu)
+    from PyQt6.QtWebEngineWidgets import QWebEngineView
+    from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings, QWebEngineProfile, QWebEngineScript
+    from PyQt6.QtCore import Qt, QUrl, QTimer, QSize
+    from PyQt6.QtGui import QDesktopServices, QPixmap, QIcon, QGuiApplication
 
 # Where re/app itself lives. Everything it ships with is found relative to this rather than to
 # wherever it happened to be launched from, because an installed application is started from
@@ -26,7 +39,8 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 
 def cache_directory():
     """Somewhere writable for things re/app makes rather than ships."""
-    root = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    root = (os.environ.get("XDG_CACHE_HOME") or os.environ.get("LOCALAPPDATA")
+            or os.path.join(os.path.expanduser("~"), ".cache"))
     directory = os.path.join(root, "re", "app")
     os.makedirs(directory, exist_ok=True)
     return directory
@@ -119,6 +133,17 @@ class OpenLinksInDesktopBrowserWebEnginePage(QWebEnginePage):
             return False
         return super().acceptNavigationRequest(url, navType, isMainFrame)
 
+def config_path(value):
+    """A path from config.ini, as somewhere on this machine.
+
+    `~` and environment variables are expanded, and a relative path is taken from re/app's own
+    directory. An installed Linux package knows where it is and can say /usr/lib; a Windows install
+    goes wherever its user chose, so its configuration can only say where things are relative to
+    re/app and leave %APPDATA% for Windows to answer.
+    """
+    path = os.path.expandvars(os.path.expanduser(value))
+    return path if os.path.isabs(path) else os.path.normpath(os.path.join(HERE, path))
+
 def load_config():
     """What `_internal/config.ini` says.
 
@@ -134,7 +159,7 @@ def load_config():
     settings = config.get('App', 'settings', fallback=None)
 
     return SimpleNamespace(
-        iconPath=config.get('App', 'icon'),
+        iconPath=config_path(config.get('App', 'icon')),
         title=config.get('App', 'title'),
         close_confirmation=config.get('App', 'close_confirmation', fallback=None),
 
@@ -146,8 +171,8 @@ def load_config():
         # What to run, and where it writes down the address it is listening on. Between them these
         # replace the old pairing of a source directory to run `dotnet run` in and a fixed url to
         # poll: an installed application has neither a source tree nor a port it can count on.
-        executable=os.path.expanduser(config.get('App', 'executable')),
-        endpoint=os.path.expanduser(config.get('App', 'endpoint')),
+        executable=config_path(config.get('App', 'executable')),
+        endpoint=config_path(config.get('App', 'endpoint')),
         application=config.get('App', 'application', fallback=None),
 
         # The version this copy of the application expects its server to be. When it is set and a
@@ -155,7 +180,7 @@ def load_config():
         # attached to - otherwise an update would show you the previous version's interface.
         expected_version=config.get('App', 'version', fallback=None),
 
-        settings_path=os.path.expanduser(settings) if settings else None,
+        settings_path=config_path(settings) if settings else None,
         startup_timeout=config.getfloat('App', 'startup_timeout', fallback=30.0),
 
         # An attribute the page sets on its <html> element once it has drawn itself, and how long to
@@ -524,6 +549,12 @@ if __name__ == '__main__':
     # First, before Qt: the server takes longer to start than the window does to build.
     config = load_config()
     server, url, failure = begin_server(config)
+
+    # Windows groups a taskbar button by the process's application id, and without one of its own
+    # the window is filed under pythonw.exe: Python's icon, and Python's name when pinned.
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(config.title)
 
     app = QtWidgets.QApplication(sys.argv)
     take_screenshot() # Take initial screenshot before showing the main window

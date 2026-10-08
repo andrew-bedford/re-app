@@ -78,14 +78,27 @@ def settings(path):
     return {key: found.get(key, default) for key, default in DEFAULT_SETTINGS.items()}
 
 
+#: How the server is started. On Windows a console program started from a window gets a console
+#: window of its own, which would sit beside re/log for as long as the server runs.
+LAUNCH_OPTIONS = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+
+#: What finally stops a server that would not stop when asked. Windows has no SIGKILL; the SIGTERM
+#: it does have already ends the process outright.
+KILL = getattr(signal, "SIGKILL", signal.SIGTERM)
+
+
 def alive(process_id):
     """Whether a process is still there.
 
     Signal zero asks the question without sending anything. Not being allowed to signal it is still
-    an answer: it exists.
+    an answer: it exists. Not on Windows, though, where zero is CTRL_C_EVENT and os.kill sends it -
+    so there the process is opened and asked instead.
     """
     if not process_id:
         return False
+
+    if os.name == "nt":
+        return windows_alive(process_id)
 
     try:
         os.kill(process_id, 0)
@@ -96,6 +109,27 @@ def alive(process_id):
         return True
     except (OSError, TypeError):
         return False
+
+
+def windows_alive(process_id):
+    import ctypes
+
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    ERROR_ACCESS_DENIED = 5
+    STILL_ACTIVE = 259
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(process_id))
+    if not handle:
+        return ctypes.get_last_error() == ERROR_ACCESS_DENIED
+
+    try:
+        code = ctypes.c_ulong()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return False
+        return code.value == STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def status(url, timeout=1.0):
@@ -204,7 +238,7 @@ class Server:
             self._sleep(self.poll)
 
         try:
-            self._signal(endpoint.process_id, signal.SIGKILL)
+            self._signal(endpoint.process_id, KILL)
         except (ProcessLookupError, PermissionError, OSError):
             pass
 
@@ -218,7 +252,7 @@ class Server:
         if not self.executable or not os.path.exists(self.executable):
             raise ServerError("re/app cannot find the application to start: %s" % self.executable)
 
-        self.process = self._launch([self.executable])
+        self.process = self._launch([self.executable], **LAUNCH_OPTIONS)
         self._deadline = self._now() + self.timeout
 
     def ready(self):
