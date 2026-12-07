@@ -144,6 +144,31 @@ def config_path(value):
     path = os.path.expandvars(os.path.expanduser(value))
     return path if os.path.isabs(path) else os.path.normpath(os.path.join(HERE, path))
 
+def take_name(name):
+    """Names the application after its desktop entry, before it has a window or a profile.
+
+    Under XWayland - which the launcher picks on NVIDIA's driver - a window is matched to its entry by
+    its X11 class, not by the desktop file name Wayland is told, and Qt makes that class the
+    application's name. Left alone that was the script's, "app.py", so COSMIC's panel found no entry
+    and showed a gear on a gray box. Qt reads the class when it builds the first window, so this has
+    to come before one exists.
+
+    The name is also where QtWebEngine keeps its profile, so the one kept under the old name is moved
+    across, or every window would forget where it was. Only this application's profile is moved:
+    anything else built on re/app was stored under the same "app.py".
+    """
+    paths = QtCore.QStandardPaths.StandardLocation.AppDataLocation
+    old = os.path.join(QtCore.QStandardPaths.writableLocation(paths), "QtWebEngine", PROFILE_NAME)
+    QApplication.setApplicationName(name)
+    QApplication.setDesktopFileName(name)
+    new = os.path.join(QtCore.QStandardPaths.writableLocation(paths), "QtWebEngine", PROFILE_NAME)
+    if old != new and os.path.isdir(old) and not os.path.exists(new):
+        try:
+            os.makedirs(os.path.dirname(new), exist_ok=True)
+            os.rename(old, new)
+        except OSError as error:
+            print(f"Could not move the web profile from {old} to {new}: {error}", file=sys.stderr)
+
 def load_config():
     """What `_internal/config.ini` says.
 
@@ -557,6 +582,8 @@ if __name__ == '__main__':
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(config.title)
 
     app = QtWidgets.QApplication(sys.argv)
+    if config.desktop_file:
+        take_name(config.desktop_file)
     take_screenshot() # Take initial screenshot before showing the main window
     window = MainWindow(config, server, url, failure)
     window.showMaximized()
