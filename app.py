@@ -8,6 +8,7 @@ import time
 from types import SimpleNamespace
 
 import backdrop
+import glass
 import server as lifecycle
 from server import Server, ServerError
 
@@ -22,7 +23,7 @@ try:
     from PySide6.QtWebEngineWidgets import QWebEngineView
     from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings, QWebEngineProfile, QWebEngineScript
     from PySide6.QtCore import Qt, QUrl, QTimer, QSize
-    from PySide6.QtGui import QDesktopServices, QPixmap, QIcon, QGuiApplication
+    from PySide6.QtGui import QDesktopServices, QPixmap, QIcon, QGuiApplication, QRegion
 except ImportError:
     from PyQt6 import QtWidgets, QtWebEngineWidgets, QtWebEngineCore, QtCore
     from PyQt6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QSplashScreen, QLabel, QSizePolicy,
@@ -30,7 +31,7 @@ except ImportError:
     from PyQt6.QtWebEngineWidgets import QWebEngineView
     from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings, QWebEngineProfile, QWebEngineScript
     from PyQt6.QtCore import Qt, QUrl, QTimer, QSize
-    from PyQt6.QtGui import QDesktopServices, QPixmap, QIcon, QGuiApplication
+    from PyQt6.QtGui import QDesktopServices, QPixmap, QIcon, QGuiApplication, QRegion
 
 # Where re/app itself lives. Everything it ships with is found relative to this rather than to
 # wherever it happened to be launched from, because an installed application is started from
@@ -420,6 +421,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.readyPoll = None
         self.pageShown = False
 
+        # Where the compositor can blur what is behind the window, the window is see-through and the
+        # painted backdrop below only stands in until the compositor has said yes (see
+        # askForGlass). It has to be translucent from the start: a window's surface is chosen when
+        # it is first shown.
+        self.glass = glass.load() if glass.worth_trying(QGuiApplication.platformName()) else None
+        self.glassOn = False
+        if self.glass is not None:
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
         self.main_widget = QWidget(self)
         self.setGeometry(0, 0, 1280, 720)
         self.setCentralWidget(self.main_widget)
@@ -486,10 +496,34 @@ class MainWindow(QtWidgets.QMainWindow):
             self.browser.page().scripts().insert(hold)
 
         self.showSplashscreen()
+        if self.glass is not None:
+            self.askForGlass()
 
         # No longer after a pause for the splashscreen to be painted: waiting on the server does not
         # hold up the event loop any more, so the splashscreen paints while the page loads.
         self.followServer(url, failure)
+
+    def askForGlass(self, attempts=30):
+        """Turns on the compositor's blur once it says it has one, and gives up after three seconds.
+
+        It does not answer at once: the library connects to it on the first question, and the answer
+        comes back a moment later - about half a second on COSMIC. Giving up leaves the painted
+        backdrop in place, which is how the window looked before any of this.
+        """
+        if self.glass.available():
+            self.glassOn = True
+            self.applyGlass()
+            # The darkening layer stays: it is what themes like Hackrylic were made to sit on, and
+            # without it the live desktop behind thin type is harder to read than the picture was.
+            self.background_widget.hide()
+        elif attempts > 1:
+            QTimer.singleShot(100, lambda: self.askForGlass(attempts - 1))
+
+    def applyGlass(self):
+        # The window's own rectangle, said explicitly and said again as it changes size. See
+        # glass.Glass.blur_behind for why it is not left empty.
+        if self.glassOn and self.windowHandle() is not None:
+            self.glass.blur_behind(self.windowHandle(), QRegion(self.rect()))
 
     def layOutBackground(self):
         """Lines the blurred desktop up with the desktop it is a picture of.
@@ -519,6 +553,7 @@ class MainWindow(QtWidgets.QMainWindow):
         # the middle - or off the window altogether when the window ended up smaller still.
         if self.splash is not None:
             self.splash.setGeometry(self.rect())
+        self.applyGlass()
         super().resizeEvent(event)
 
     def moveEvent(self, event):
@@ -526,6 +561,9 @@ class MainWindow(QtWidgets.QMainWindow):
         super().moveEvent(event)
 
     def update_background(self):
+        # The compositor's blur is never out of date; only a picture of the desktop can be.
+        if self.glassOn:
+            return
         take_screenshot()
         self.screenshot = desktop_backdrop(self.screen())
         self.background.setPixmap(self.screenshot)
